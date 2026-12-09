@@ -14,6 +14,26 @@ type DragState = {
   startScroll: number;
   image: GalleryImage | null;
 };
+type LightboxZoom = {
+  scale: number;
+  x: number;
+  y: number;
+};
+type LightboxGesture =
+  | { type: 'idle' }
+  | { type: 'swipe'; startX: number }
+  | { type: 'pinch'; initialDistance: number; initialScale: number }
+  | { type: 'pan'; startX: number; startY: number; startOffsetX: number; startOffsetY: number };
+
+const defaultLightboxZoom: LightboxZoom = { scale: 1, x: 0, y: 0 };
+
+function getTouchDistance(touches: ArrayLike<{ clientX: number; clientY: number }>) {
+  const first = touches[0];
+  const second = touches[1];
+  if (!first || !second) return 0;
+  return Math.hypot(second.clientX - first.clientX, second.clientY - first.clientY);
+}
+
 function shuffleImages(images: readonly GalleryImage[]) {
   const shuffled = [...images];
   for (let index = shuffled.length - 1; index > 0; index -= 1) {
@@ -28,6 +48,21 @@ function getCarouselLoopWidth(carousel: HTMLElement) {
   const secondCopy = carousel.querySelector<HTMLElement>('[data-gallery-copy="1"]');
   if (!firstCopy || !secondCopy) return carousel.scrollWidth / 3;
   return Math.abs(firstCopy.offsetLeft - secondCopy.offsetLeft);
+}
+
+function normalizeCarouselScroll(carousel: HTMLElement) {
+  const loopWidth = getCarouselLoopWidth(carousel);
+  if (!loopWidth) return;
+  for (let shift = 0; shift < 3 && carousel.scrollLeft > -loopWidth + 1; shift += 1) {
+    const previousScrollLeft = carousel.scrollLeft;
+    carousel.scrollLeft -= loopWidth;
+    if (carousel.scrollLeft === previousScrollLeft) break;
+  }
+  for (let shift = 0; shift < 3 && carousel.scrollLeft < -(loopWidth * 2) - 1; shift += 1) {
+    const previousScrollLeft = carousel.scrollLeft;
+    carousel.scrollLeft += loopWidth;
+    if (carousel.scrollLeft === previousScrollLeft) break;
+  }
 }
 
 function ArrowIcon({ direction }: { direction: 'left' | 'right' }) {
@@ -52,8 +87,10 @@ export default function GallerySection() {
   const [visible, setVisible] = useState(true);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [lightboxVisible, setLightboxVisible] = useState(false);
+  const [lightboxZoom, setLightboxZoom] = useState<LightboxZoom>(defaultLightboxZoom);
   const [galleryInView, setGalleryInView] = useState(false);
   const [imagesReady, setImagesReady] = useState(false);
+  const [loadedGalleryImages, setLoadedGalleryImages] = useState<Set<string>>(() => new Set());
   const [allImages] = useState(() => shuffleImages(galleryCategories[0].images));
   const sectionRef = useRef<HTMLElement>(null);
   const carouselViewportRef = useRef<HTMLDivElement>(null);
@@ -65,7 +102,8 @@ export default function GallerySection() {
   const carouselLoopTimer = useRef<number | undefined>(undefined);
   const dragState = useRef<DragState>({ active: false, moved: false, startX: 0, startScroll: 0, image: null });
   const suppressGalleryClickUntil = useRef(0);
-  const lightboxTouchStartX = useRef<number | null>(null);
+  const lightboxZoomRef = useRef(defaultLightboxZoom);
+  const lightboxGesture = useRef<LightboxGesture>({ type: 'idle' });
   const suppressLightboxClickUntil = useRef(0);
   const selectedCategory = galleryCategories.find((category) => category.id === activeCategory) ?? galleryCategories[0];
   const selectedImages = selectedCategory.id === 'all' ? allImages : selectedCategory.images;
@@ -73,14 +111,31 @@ export default function GallerySection() {
   const lightboxOpen = lightboxIndex !== null;
   const loopImages = [0, 1, 2].flatMap((copy) => selectedImages.map((image, index) => ({ copy, image, index })));
 
+  const markGalleryImageLoaded = useCallback((src: string) => {
+    setLoadedGalleryImages((current) => {
+      if (current.has(src)) return current;
+      return new Set(current).add(src);
+    });
+  }, []);
+
   const openLightbox = (index: number) => {
     window.clearTimeout(lightboxTimer.current);
+    lightboxZoomRef.current = defaultLightboxZoom;
+    setLightboxZoom(defaultLightboxZoom);
+    lightboxGesture.current = { type: 'idle' };
     setLightboxIndex(index);
     lightboxTimer.current = window.setTimeout(() => setLightboxVisible(true), 20);
   };
 
+  const resetLightboxZoom = () => {
+    lightboxZoomRef.current = defaultLightboxZoom;
+    setLightboxZoom(defaultLightboxZoom);
+    lightboxGesture.current = { type: 'idle' };
+  };
+
   const closeLightbox = useCallback(() => {
     setLightboxVisible(false);
+    resetLightboxZoom();
     window.clearTimeout(lightboxTimer.current);
     lightboxTimer.current = window.setTimeout(() => setLightboxIndex(null), 300);
   }, []);
@@ -93,6 +148,7 @@ export default function GallerySection() {
   });
 
   const moveLightbox = (direction: Direction) => {
+    resetLightboxZoom();
     setLightboxIndex((current) => {
       if (current === null) return null;
       return (current + direction + selectedImages.length) % selectedImages.length;
@@ -113,6 +169,19 @@ export default function GallerySection() {
     window.addEventListener('keydown', handleLightboxKeys);
     return () => window.removeEventListener('keydown', handleLightboxKeys);
   }, [lightboxImage, selectedImages.length]);
+
+  useEffect(() => {
+    if (!lightboxOpen) return undefined;
+    const preloadedImages = selectedImages.map((image) => {
+      const preloader = new window.Image();
+      preloader.src = image.src;
+      return preloader;
+    });
+    return () => preloadedImages.forEach((preloader) => {
+      preloader.onload = null;
+      preloader.onerror = null;
+    });
+  }, [lightboxOpen, selectedImages]);
 
   useLayoutEffect(() => {
     if (!lightboxOpen) return undefined;
@@ -171,6 +240,7 @@ export default function GallerySection() {
   const moveCarousel = (direction: Direction) => {
     const carousel = carouselRef.current;
     if (!carousel) return;
+    normalizeCarouselScroll(carousel);
     const cards = [...carousel.querySelectorAll<HTMLElement>('[data-gallery-copy]')];
     const carouselRect = carousel.getBoundingClientRect();
     const alignedIndex = cards.reduce((closestIndex, card, index) => {
@@ -211,6 +281,20 @@ export default function GallerySection() {
     observer.observe(carouselViewport);
     return () => observer.disconnect();
   }, [imagesReady]);
+
+  useEffect(() => {
+    if (!imagesReady) return undefined;
+    const preloadedImages = selectedImages.map((image) => {
+      const preloader = new window.Image();
+      preloader.onload = () => markGalleryImageLoaded(image.src);
+      preloader.src = image.src;
+      return preloader;
+    });
+    return () => preloadedImages.forEach((preloader) => {
+      preloader.onload = null;
+      preloader.onerror = null;
+    });
+  }, [imagesReady, markGalleryImageLoaded, selectedImages]);
 
   useEffect(() => {
     if (!galleryInView || lightboxImage) return undefined;
@@ -263,29 +347,93 @@ export default function GallerySection() {
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
     if (moved) suppressGalleryClickUntil.current = Date.now() + 150;
     dragState.current.moved = false;
+    window.requestAnimationFrame(() => {
+      if (carouselRef.current) normalizeCarouselScroll(carouselRef.current);
+    });
   };
 
   const cancelDrag = () => {
     dragState.current = { ...dragState.current, active: false, moved: false };
   };
 
-  const startLightboxSwipe = (event: ReactTouchEvent<HTMLDivElement>) => {
-    lightboxTouchStartX.current = event.touches[0]?.clientX ?? null;
+  const updateLightboxZoom = (nextZoom: LightboxZoom) => {
+    const scale = Math.min(4, Math.max(1, nextZoom.scale));
+    const maxPanX = window.innerWidth * (scale - 1) / 2;
+    const maxPanY = window.innerHeight * (scale - 1) / 2;
+    const normalizedZoom = {
+      scale,
+      x: scale === 1 ? 0 : Math.min(maxPanX, Math.max(-maxPanX, nextZoom.x)),
+      y: scale === 1 ? 0 : Math.min(maxPanY, Math.max(-maxPanY, nextZoom.y)),
+    };
+    lightboxZoomRef.current = normalizedZoom;
+    setLightboxZoom(normalizedZoom);
   };
 
-  const finishLightboxSwipe = (event: ReactTouchEvent<HTMLDivElement>) => {
-    const startX = lightboxTouchStartX.current;
+  const startLightboxGesture = (event: ReactTouchEvent<HTMLDivElement>) => {
+    if (event.touches.length >= 2) {
+      const distance = getTouchDistance(event.touches);
+      if (distance > 0) {
+        event.preventDefault();
+        lightboxGesture.current = {
+          type: 'pinch',
+          initialDistance: distance,
+          initialScale: lightboxZoomRef.current.scale,
+        };
+      }
+      return;
+    }
+
+    const touch = event.touches[0];
+    if (!touch) return;
+    if (lightboxZoomRef.current.scale > 1) {
+      lightboxGesture.current = {
+        type: 'pan',
+        startX: touch.clientX,
+        startY: touch.clientY,
+        startOffsetX: lightboxZoomRef.current.x,
+        startOffsetY: lightboxZoomRef.current.y,
+      };
+      return;
+    }
+    lightboxGesture.current = { type: 'swipe', startX: touch.clientX };
+  };
+
+  const moveLightboxGesture = (event: ReactTouchEvent<HTMLDivElement>) => {
+    const gesture = lightboxGesture.current;
+    if (gesture.type === 'pinch' && event.touches.length >= 2) {
+      const distance = getTouchDistance(event.touches);
+      if (distance === 0) return;
+      event.preventDefault();
+      const nextScale = gesture.initialScale * distance / gesture.initialDistance;
+      updateLightboxZoom({ ...lightboxZoomRef.current, scale: nextScale });
+      if (Math.abs(nextScale - gesture.initialScale) > 0.02) suppressLightboxClickUntil.current = Date.now() + 400;
+    } else if (gesture.type === 'pan' && event.touches.length === 1) {
+      const touch = event.touches[0];
+      if (!touch) return;
+      event.preventDefault();
+      updateLightboxZoom({
+        ...lightboxZoomRef.current,
+        x: gesture.startOffsetX + touch.clientX - gesture.startX,
+        y: gesture.startOffsetY + touch.clientY - gesture.startY,
+      });
+      suppressLightboxClickUntil.current = Date.now() + 400;
+    }
+  };
+
+  const finishLightboxGesture = (event: ReactTouchEvent<HTMLDivElement>) => {
+    const gesture = lightboxGesture.current;
+    lightboxGesture.current = { type: 'idle' };
+    if (gesture.type !== 'swipe') return;
     const endX = event.changedTouches[0]?.clientX;
-    lightboxTouchStartX.current = null;
-    if (startX === null || endX === undefined) return;
-    const distance = endX - startX;
+    if (endX === undefined) return;
+    const distance = endX - gesture.startX;
     if (Math.abs(distance) < 50) return;
     suppressLightboxClickUntil.current = Date.now() + 400;
     moveLightbox(distance < 0 ? 1 : -1);
   };
 
-  const cancelLightboxSwipe = () => {
-    lightboxTouchStartX.current = null;
+  const cancelLightboxGesture = () => {
+    lightboxGesture.current = { type: 'idle' };
   };
 
   const closeLightboxFromSurface = () => {
@@ -312,14 +460,10 @@ export default function GallerySection() {
 
   const keepCarouselLooped = (event: UIEvent<HTMLDivElement>) => {
     const carousel = event.currentTarget;
+    normalizeCarouselScroll(carousel);
     window.clearTimeout(carouselLoopTimer.current);
     carouselLoopTimer.current = window.setTimeout(() => {
-      const loopWidth = getCarouselLoopWidth(carousel);
-      if (carousel.scrollLeft > -loopWidth + 1) {
-        carousel.scrollLeft -= loopWidth;
-      } else if (carousel.scrollLeft < -(loopWidth * 2) - 1) {
-        carousel.scrollLeft += loopWidth;
-      }
+      normalizeCarouselScroll(carousel);
     }, 120);
   };
 
@@ -371,8 +515,9 @@ export default function GallerySection() {
               if (copy !== 1) {
                 return (
                   <div key={`${selectedCategory.id}-${copy}-${image.src}`} className={cardClassName} aria-hidden="true" data-gallery-index={index} data-gallery-copy={copy} onClick={() => activateGalleryImage(index)}>
-                    <img src={image.src} alt="" loading="lazy" className="h-full w-full object-cover" />
+                    <img src={image.src} alt="" loading="eager" onLoad={() => markGalleryImageLoaded(image.src)} className="h-full w-full object-cover" />
                     <span className="absolute inset-0 z-10 bg-black/15" aria-hidden="true" />
+                    {!loadedGalleryImages.has(image.src) ? <span className="absolute inset-0 z-20 grid place-items-center bg-[#e8d5c4]" aria-hidden="true"><span className="h-8 w-8 animate-spin rounded-full border-2 border-[#2c3e1f]/20 border-t-[#2c3e1f]" /></span> : null}
                   </div>
                 );
               }
@@ -386,9 +531,10 @@ export default function GallerySection() {
                   data-gallery-index={index}
                   data-gallery-copy={copy}
                 >
-                  <img src={image.src} alt={image.alt} loading="lazy" className="gallery-card-image h-full w-full object-cover transition-transform duration-700" />
+                  <img src={image.src} alt={image.alt} loading="eager" onLoad={() => markGalleryImageLoaded(image.src)} className="gallery-card-image h-full w-full object-cover transition-transform duration-700" />
                   <span className="gallery-card-overlay absolute inset-0 z-10 bg-black/15 transition-colors" aria-hidden="true" />
-                  <span className="gallery-card-expand absolute inset-0 z-20 grid place-items-center text-white opacity-0 transition-opacity" aria-hidden="true"><ExpandIcon /></span>
+                  {!loadedGalleryImages.has(image.src) ? <span className="absolute inset-0 z-20 grid place-items-center bg-[#e8d5c4]" aria-hidden="true"><span className="h-8 w-8 animate-spin rounded-full border-2 border-[#2c3e1f]/20 border-t-[#2c3e1f]" /></span> : null}
+                  <span className="gallery-card-expand absolute inset-0 z-30 grid place-items-center text-white opacity-0 transition-opacity" aria-hidden="true"><ExpandIcon /></span>
                 </button>
               );
             }) : null}
@@ -417,9 +563,10 @@ export default function GallerySection() {
           tabIndex={-1}
           className={`fixed inset-0 z-[70] grid touch-none place-items-center overscroll-contain bg-black/90 p-4 transition-opacity duration-300 ${lightboxVisible ? 'opacity-100' : 'opacity-0'}`}
           onClick={closeLightboxFromSurface}
-          onTouchStart={startLightboxSwipe}
-          onTouchEnd={finishLightboxSwipe}
-          onTouchCancel={cancelLightboxSwipe}
+          onTouchStart={startLightboxGesture}
+          onTouchMove={moveLightboxGesture}
+          onTouchEnd={finishLightboxGesture}
+          onTouchCancel={cancelLightboxGesture}
         >
           <h2 id="lightbox-title" className="sr-only">תצוגת תמונה מוגדלת</h2>
           <button ref={lightboxCloseRef} type="button" onClick={closeLightbox} className={`focus-ring absolute right-5 top-5 grid h-12 w-12 place-items-center rounded-full text-4xl text-white transition-all duration-300 hover:text-[#d4a5a5] ${lightboxVisible ? 'scale-100 opacity-100' : 'scale-90 opacity-0'}`} aria-label="סגירת תמונה">×</button>
@@ -433,12 +580,12 @@ export default function GallerySection() {
               </button>
             </>
           ) : null}
-          <div className="grid max-h-[90vh] max-w-full place-items-center" aria-live="polite" onClick={(event) => event.stopPropagation()}>
+          <div className={`grid max-h-[90vh] max-w-full place-items-center rounded-lg transition-all duration-300 ease-out ${lightboxVisible ? 'scale-100 opacity-100' : 'scale-95 opacity-0'}`} aria-live="polite" onClick={(event) => event.stopPropagation()}>
             <img
-              key={lightboxImage.src}
               src={lightboxImage.src}
               alt={lightboxImage.alt}
-              className={`max-h-[90vh] max-w-full touch-none select-none rounded-lg object-contain transition-all duration-300 ease-out ${lightboxVisible ? 'scale-100 opacity-100' : 'scale-95 opacity-0'}`}
+              className="block max-h-[90vh] max-w-full touch-none select-none object-contain"
+              style={{ transform: `translate3d(${lightboxZoom.x}px, ${lightboxZoom.y}px, 0) scale(${lightboxZoom.scale})`, transformOrigin: 'center center' }}
               draggable={false}
               onClick={closeLightboxFromSurface}
             />

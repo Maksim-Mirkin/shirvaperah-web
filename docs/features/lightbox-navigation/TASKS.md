@@ -11,6 +11,10 @@
 - [x] **TASK-4 — Verify production behavior**
   - Covers: REQ-8, AC-1 through AC-7
   - Verification: `npm run typecheck` and `npm run build` pass; desktop and mobile browser checks cover visible controls, button navigation, keyboard navigation, wraparound, image interaction, dismissal, and browser console errors.
+- [x] **TASK-5 — Add touch pinch zoom to the open photograph**
+  - Covers: REQ-11, AC-8
+  - Work: Preserve the existing lightbox opening and swipe navigation while adding bounded two-finger zoom, one-finger panning while zoomed, and transform reset between photographs.
+  - Verify: `npm run typecheck` and `npm run build` pass; a touch-device check confirms pinch zoom, panning, navigation, and dismissal remain functional.
 
 ## CHECKPOINT — Owner visual review
 
