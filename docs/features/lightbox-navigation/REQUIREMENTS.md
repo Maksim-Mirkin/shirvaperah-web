@@ -20,6 +20,7 @@ The gallery lightbox opens one photograph at a time and requires visitors to clo
 - **REQ-8:** Existing gallery filtering, carousel navigation, lightbox opening, and RTL behavior must remain functional.
 - **REQ-9:** While the lightbox is open, the page behind it must not scroll, and closing the lightbox must restore the visitor to the same page position.
 - **REQ-10:** Opening and closing the lightbox must not make the sticky header visually switch to a different scroll state or jump.
+- **REQ-11:** On touch devices, visitors must be able to zoom the open photograph with a two-finger pinch, up to a bounded maximum, and pan the zoomed photograph with one finger without closing the lightbox or changing photographs.
 
 ## Acceptance criteria
 
@@ -30,6 +31,7 @@ The gallery lightbox opens one photograph at a time and requires visitors to clo
 - **AC-5:** Given an open lightbox, when the visitor activates the backdrop, enlarged photograph, or close control, then it closes; using a navigation control or completing a navigation swipe does not close it.
 - **AC-6:** Given a visitor opens the lightbox after scrolling the page, when they attempt to scroll and then close the lightbox, then the background remains fixed while open and returns to its original position after closing.
 - **AC-7:** Given the sticky header is in its scrolled state, when a visitor opens and closes a photograph, then the header preserves that state without a visible transition or jump.
+- **AC-8:** Given an open lightbox on a touch device, when a visitor pinches the photograph with two fingers, then the photograph zooms without closing or changing images; when zoomed, a one-finger drag pans the photograph, and navigation gestures still work after returning to the default scale.
 
 ## Architecture impact
 
